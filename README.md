@@ -1,69 +1,72 @@
-# Rubik's Cube Solver
+# Rubik's Cube Solver — Top-2 Attempt
 
 [![make.fun](https://make.fun/badge/rubiks-cube-solver-01-run-20261129.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129)
-[![rank](https://make.fun/badge/rubiks-cube-solver-01-run-20261129/vip-mts/rubiks-cube-solver/rank.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129)
-[![reward](https://make.fun/badge/rubiks-cube-solver-01-run-20261129/vip-mts/rubiks-cube-solver/reward.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129)
+[![make.fun rank](https://make.fun/badge/rubiks-cube-solver-01-run-20261129/vip-mts/rubiks-cube-solver/rank.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129)
+[![make.fun reward](https://make.fun/badge/rubiks-cube-solver-01-run-20261129/vip-mts/rubiks-cube-solver/reward.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129)
 
-A deterministic Rubik's Cube solver written from scratch in plain Node.js
-(stdlib only, no dependencies), built for the make.fun
-[Rubik's Cube Solver](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129)
-bounty. It implements Herbert Kociemba's two-phase algorithm: a phase-1
-search that brings any scrambled cube into the subgroup G1 (oriented corners
-and edges, E-slice edges in the E-slice), followed by a phase-2 search inside
-G1 that solves the cube.
+A from-first-principles two-phase (Kociemba-style) Rubik's Cube solver, written
+in dependency-free TypeScript for Node 22. It reads `/input/<id>/cube.txt`
+(54-char facelet strings) and writes `/output/<id>/solution.txt` (space-separated
+moves, half-turn metric). Fully deterministic: the only cutoff is a fixed node
+budget, never the wall clock, so two runs write byte-identical output.
 
-## How it works
+## Method
 
-- **Cubie model.** The cube is stored as corner/edge permutations and
-  orientations, with coordinates for twist (3^7 = 2187), flip (2^11 = 2048),
-  E-slice position (495), corner permutation (40320), UD-edge permutation
-  (40320) and E-slice permutation (24).
-- **Pruning tables.** Six breadth-first-search tables are built at start-up
-  (twist, flip, slice, corner-perm, edge-perm, E-slice-perm) and shared by
-  all ten cubes; they give exact lower bounds that prune both searches.
-- **Phase 1.** A depth-first enumeration to depth 12 collects every G1
-  state reachable within the node budget. The pool is de-duplicated by its
-  phase-2 end state (keeping the shortest phase-1 prefix) and ranked by
-  phase-1 depth plus the phase-2 lower bound.
-- **Phase 2.** For each ranked pool entry, an iterative-deepening search
-  over the ten G1 moves finds the shortest phase-2 solution; the entry with
-  the smallest true total (phase-1 + phase-2) wins.
-- **Inverse trick.** Each cube is solved directly and via its inverse (the
-  inverse solution is inverted back); the shorter of the two is kept, since
-  the two-phase split lands differently under inversion.
-- **Budget split.** The direct direction gets the larger node budget
-  (10,000,000 nodes); the inverse direction gets a smaller budget
-  (2,000,000 nodes), which is enough to capture the inverse benefit while
-  keeping the whole set well inside the 60-second limit.
-- **Verification.** Every solution is replayed on the cube before it is
-  written out; a fallback search guarantees a valid solution is produced.
-  The program is fully deterministic — same input, byte-identical output,
-  no clock, no randomness, no environment dependence.
+- **Cubie model** (corners + edges) derived from the cube's geometry; all move
+  tables are re-derived from rotation matrices and cross-checked in `--selftest`
+  (each quarter turn must be a single 4-cycle — this caught a real bug during
+  development where the R edge table was two 2-cycles).
+- **Phase 1** reaches the subgroup G1 (oriented edges/corners, E-slice edges in
+  the E-slice) with coordinates flip (2048), twist (2187), slice (495) and
+  pruning tables `max(twistFlip, sliceTwist, sliceFlip)`. The combined
+  twist+flip table (4,478,976 entries) is the key upgrade over a plain
+  two-phase solver.
+- **Phase 2** solves inside G1 with corner-perm (40320), U/D-edge-perm (40320),
+  slice-perm (24) and `max(cornerSlice, edgeSlice)`.
+- **Interleaved IDA\***: phase 1 enumerates G1 states depth by depth; at each
+  one a phase-2 IDA\* runs with a depth limit of (best so far − d1 − 1), so only
+  strictly better totals are ever accepted.
+- **Inverse trick**: the cube and its inverse are both solved (budget split
+  50/50) and the shorter solution wins — worth ~+30 practice points.
+- All pruning tables are built at startup by BFS (nothing shipped), so the repo
+  stays far under the 1 MiB cap.
+
+## Results (practice set, `grade-local`, official scorer)
+
+| config | practice | mean moves | total time |
+|---|---|---|---|
+| baseline (two-phase 1.0.0) | 564.967 | — | — |
+| this solver, budget 4M | ~615 | 20.9 | ~6 s |
+| this solver, budget 20M | ~662 | 19.5 | ~18 s |
+| this solver, budget 50M + inverse | ~692.9 | 18.9 | ~37 s |
+| **this solver, budget 60M + inverse (default)** | **696.556** | **18.8** | **~45 s** |
+| previous best (unsubmitted, 692.912) | 692.912 | — | — |
+
+Default run (`node main.ts`, no arguments) uses budget 60M + inverse.
+`grade-local --driver process` on this configuration: **score 696556**
+(696.556 practice), 10/10 answered, **eligible: ranked yes, prize yes**.
+Solution lengths: 16, 17, 18, 20, 19, 19, 20, 19, 20, 20.
+Two runs are byte-identical. Total ~45 s on this machine — inside the 60 s
+limit (flag `wall_budget_over_half` is informational only).
 
 ## Usage
 
 ```sh
-node main.ts
+node main.ts [--budget N] [--maxd1 N] [--maxd2 N] [--inv 0|1] [--tf 0|1]
+            [--in DIR] [--out DIR] [--selftest]
 ```
 
-Reads `/input/i001..i010/cube.txt` (54-letter Kociemba facelet strings, face
-order U,R,F,D,L,B) and writes `/output/<id>/solution.txt` with the moves
-space-separated. The input and output directories can be overridden with
-`MAKEFUN_INPUT_DIR` and `MAKEFUN_OUTPUT_DIR`.
+Defaults read `/input/<id>/cube.txt` and write `/output/<id>/solution.txt`
+(or `MAKEFUN_INPUT_DIR` / `MAKEFUN_OUTPUT_DIR` when the harness sets them).
+`--selftest` verifies the cube model, the move tables, the pruning tables
+(all five fully connected) and solves practice cube i001.
 
-## Measured results (practice set, 10 cubes)
+## Notes
 
-| | Score | Time per set |
-|---|---:|---:|
-| Baseline two-phase 1.0.0 | 564,967 | — |
-| **This solver** | **578,789** | **~29 s** |
-
-Official `grade-local --driver process`: score **578,789**, 10/10 answered,
-"L1 regrade reproduced byte for byte" (deterministic), ranked and prize
-eligible. On three freshly drawn scramble sets the mean score is **589,333**
-(568,800 / 594,900 / 604,300), 10/10 solved on every set.
-
-## Files
-
-- `main.ts` — the whole solver (entrypoint, run as `node /bot/main.ts`).
-- `LICENSE` — MIT.
+- Two real bugs found and fixed during development (both caught by self-tests,
+  not by the score): (1) the R edge table was two 2-cycles instead of a 4-cycle;
+  (2) the slice pruning tables' BFS started at index 0, but the solved slice
+  coordinate is 494, not 0 — so they measured distance from a non-solved state.
+- The solver plateaus around ~697 on this practice set: the two hardest cubes
+  (i004, i007) stay at 20 moves even with a 200M budget, a structural limit of
+  the two-phase decomposition for those scrambles rather than a budget limit.
